@@ -12,12 +12,13 @@ with
 
 You sign once; it covers all your contributions.
 
-## One set of operations in every language
+## Every protocol operation in every client
 
-Reading a receiver without the app (`open_receiver()`) is pandora-core-rs's runtime, which
-Rust, C and C++ programs call too, and a program should be able to do the same from any of
-them. So a new operation on `Local` comes with the same operation in pandora-core-rs's
-runtime and in each of its languages (its `tools/check_api_parity.py` lists them), and a
-new operation in pandora-core-rs comes here. `tests/test_api_parity.py` fails on either gap.
+A client speaks the whole protocol: each request and stream in
+[PROTOCOL.md](PROTOCOL.md) has its call in every client here. A change to the
+protocol changes `PROTOCOL.md` and each client in the same pull request.
 
-Run the tests with `pip install -e ".[dev]"` and `pytest`.
+## Tests
+
+The Python client: `cd python`, `pip install -e ".[dev]"`, `pytest` and
+`ruff check src tests ../examples`.

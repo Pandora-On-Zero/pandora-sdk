@@ -1,8 +1,6 @@
-# The test suite on every pull request and push to main, on Linux and Windows,
-# at the oldest and newest Python this package supports, against the newest
-# pandora-core-rs pyproject.toml allows. tests/test_api_parity.py among them
-# fails when that pandora-core-rs has a runtime operation this SDK lacks.
-# Made-up receivers only: no port is opened (tests/conftest.py guards it).
+# The Python client's tests and lint on every pull request and push to main, on
+# Linux and Windows, at the oldest and newest Python it supports. The tests talk
+# to a stand-in server on localhost only.
 name: Tests
 
 on:
@@ -19,8 +17,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: pytest (${{ matrix.os }}, ${{ matrix.python }})
+  python:
+    name: python (${{ matrix.os }}, ${{ matrix.python }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -30,6 +28,7 @@ jobs:
     defaults:
       run:
         shell: bash
+        working-directory: python
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -43,7 +42,9 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then PY="$PWD/.venv/Scripts/python.exe"; else PY="$PWD/.venv/bin/python"; fi
           echo "PY=$PY" >> "$GITHUB_ENV"
           uv pip install --python "$PY" -e ".[dev]"
-          "$PY" -c "import importlib.metadata as m; print('pandora-core-rs', m.version('pandora-core-rs'))"
+
+      - name: Lint
+        run: uvx ruff check src tests
 
       - name: Tests
-        run: '"$PY" -m pytest -q -p no:cacheprovider'
+        run: '"$PY" -W error -m pytest -q -p no:cacheprovider'

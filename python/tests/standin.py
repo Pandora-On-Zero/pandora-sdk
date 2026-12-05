@@ -1,23 +1,23 @@
 """A stand-in for the app's protocol server, written from PROTOCOL.md alone.
 
-It imports nothing of pandora_core_rs on purpose: the client decodes with that
-package, so a server that encoded with it too could not catch a mistake the
-package makes on both sides. The messages below are typed out from the spec,
-and requests are checked against its tables as the spec says the server
-checks them.
+It imports nothing of pandora_glove on purpose: a server that encoded with
+the client's own code could not catch a mistake it makes on both sides. The
+messages below are typed out from the spec, and requests are checked against
+its tables as the spec says the server checks them.
 """
 import json
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional
+from collections.abc import Callable
+from typing import Any
 
 import msgpack
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.server import serve
 
-HELLO = {"type": "hello", "protocol": 1, "server": "01glove-app", "version": "0.2.26",
-         "capabilities": ["frames", "raw", "devices", "haptics", "hall_range", "calibration",
-                          "debug", "raw_cancelled", "tracker_offset"]}
+HELLO = {"type": "hello", "protocol": 2, "server": "01glove-app", "version": "0.4.2",
+         "capabilities": ["frames", "raw", "devices", "haptics", "calibration", "debug",
+                          "raw_cancelled", "tracker_offset", "status"]}
 
 DEVICES = {"type": "devices", "devices": [
     {"id": "NRF_GLOVE_E5D1", "hand": "right", "name": "Lab right", "connected": True},
@@ -27,8 +27,8 @@ DEVICES = {"type": "devices", "devices": [
 ABSENT = object()
 
 # One hand frame, key by key from the spec's table. Fingers thumb to pinky.
-FRAME: Dict[str, Any] = {
-    "t": "frame", "v": 1, "seq": 41, "time_us": 5_000_000,
+FRAME: dict[str, Any] = {
+    "t": "frame", "v": 2, "seq": 41, "time_us": 5_000_000,
     "wall_time_us": 1_762_000_000_000_000,
     "device": "NRF_GLOVE_E5D1", "hand": "right", "mode": "FULL",
     "curl": [[0.125, 0.25, 0.5], [0.5, 0.25, 0.0], [0.0, 0.0, 0.0], [1.0, 1.0, 0.0],
@@ -39,8 +39,8 @@ FRAME: Dict[str, Any] = {
     "wrist_deg": [1.5, -2.5, 90.0], "trigger": False, "grip": True}
 
 # One raw message, key by key from the spec's table.
-RAW: Dict[str, Any] = {
-    "t": "raw", "v": 1, "seq": 41, "time_us": 5_000_000,
+RAW: dict[str, Any] = {
+    "t": "raw", "v": 2, "seq": 41, "time_us": 5_000_000,
     "wall_time_us": 1_762_000_000_000_000,
     "device": "NRF_GLOVE_E5D1", "hand": "right", "glove_ms": 123456,
     "hall": [[[1, 2, 3], [4, 5, 6]], [[7, 8, 9], [10, 11, 12]], [[13, 14, 15], [16, 17, 18]],
@@ -60,7 +60,7 @@ RAW_POWER_KEYS = ("battery_mv", "usb_power", "gatt_commands")
 # The keys a raw message also carries when the subscription said cancelled,
 # from the spec's second raw table: per finger the counts after earth-field
 # cancellation, shaped as hall, and whether any sensor was cancelled.
-CANCELLED: Dict[str, Any] = {
+CANCELLED: dict[str, Any] = {
     "hall_cancelled": [[[-1, 2, 3], [4, -5, 6]], [[7, 8, -9], [10, 11, 120]],
                        [[13, 14, 15], [16, 17, 18]], [[19, 20, 21], [22, 23, 24]],
                        [[25, 26, 27], [28, 29, 30]]],
@@ -68,33 +68,39 @@ CANCELLED: Dict[str, Any] = {
 
 # One debug message, key by key from the spec's table, with the value names
 # it gives as examples.
-DEBUG: Dict[str, Any] = {
-    "t": "debug", "v": 1, "seq": 41, "time_us": 5_000_000,
+DEBUG: dict[str, Any] = {
+    "t": "debug", "v": 2, "seq": 41, "time_us": 5_000_000,
     "wall_time_us": 1_762_000_000_000_000,
     "device": "NRF_GLOVE_E5D1", "hand": "right",
     "values": {"mag.yaw": 12.5, "curl.Index.prox": 0.25, "raw.link.rssi_dbm": -61}}
 
 # The spec's calibration example.
-CALIBRATION: Dict[str, Any] = {
+CALIBRATION: dict[str, Any] = {
     "type": "calibration", "device": "NRF_GLOVE_E5D1", "hall_range": 0, "extrapolated": False,
     "calibrations": {"Index": {
         "prox_min": {"x": -812, "y": 140, "z": 2210}, "prox_max": {"x": 35, "y": -12, "z": 4020},
         "meta_min": {"x": 410, "y": -96, "z": 1388}, "meta_max": {"x": 12, "y": 8, "z": 2950}}}}
 
 # The spec's tracker_offset example.
-TRACKER_OFFSET: Dict[str, Any] = {
+TRACKER_OFFSET: dict[str, Any] = {
     "type": "tracker_offset", "device": "NRF_GLOVE_E5D1", "stored": True,
     "offset": {"pos_x": -2.0, "pos_y": -3.5, "pos_z": 5.0, "yaw": 0.0, "pitch": -15.0, "roll": 0.0},
     "pose": [-0.02, -0.035, 0.05, 0.99144, -0.13053, 0.0, 0.0]}
 
-# The note the spec's set_hall_range reply carries.
-HALL_RANGE_NOTE = "curl calibration extrapolated to the new range"
+# The spec's status example.
+STATUS: dict[str, Any] = {
+    "type": "status",
+    "link": {"transport": "receiver", "state": "in_use", "updating": False},
+    "gloves": [
+        {"device": "NRF_GLOVE_E5D1", "battery_pct": 82, "charging": False, "rssi_dbm": -61,
+         "stalled": False, "needs_calibration": False, "firmware_mismatch": False,
+         "hand_conflict": False}]}
 
 # Motors per glove: thumb, index, middle, ring, pinky, back of the hand.
 MOTORS = 6
 
 
-def _pack(message: Dict[str, Any]) -> bytes:
+def _pack(message: dict[str, Any]) -> bytes:
     packed = msgpack.packb({k: v for k, v in message.items() if v is not ABSENT},
                            use_bin_type=True)
     assert isinstance(packed, bytes)
@@ -121,12 +127,12 @@ def debug(**changes: Any) -> bytes:
     return _pack({**DEBUG, **changes})
 
 
-def calibration(**changes: Any) -> Dict[str, Any]:
+def calibration(**changes: Any) -> dict[str, Any]:
     """CALIBRATION, a text message, with *changes* to its keys."""
     return {**CALIBRATION, **changes}
 
 
-def error(code: str, message: str) -> Dict[str, Any]:
+def error(code: str, message: str) -> dict[str, Any]:
     return {"type": "error", "code": code, "message": message}
 
 
@@ -147,14 +153,14 @@ def _per_motor(value: Any, high: int) -> bool:
                     for v in value))
 
 
-def _bad_device(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _bad_device(message: dict[str, Any]) -> dict[str, Any] | None:
     device = message.get("device")
     if not isinstance(device, str) or not device:
         return error("bad_device", "device is the id of one glove")
     return None
 
 
-def _bad_haptics(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _bad_haptics(message: dict[str, Any]) -> dict[str, Any] | None:
     if ("effects" in message) == ("amplitudes" in message):
         return error("bad_haptics", "a haptics request has effects or amplitudes")
     if "effects" in message:
@@ -165,14 +171,7 @@ def _bad_haptics(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None if good else error("bad_haptics", "six ints per motor field, in range")
 
 
-def _bad_hall_range(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    value = message.get("hall_range")
-    if isinstance(value, bool) or value not in (0, 1):
-        return error("bad_hall_range", "hall_range is 0 (5 mT) or 1 (50 mT)")
-    return None
-
-
-def _bad_subscribe(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _bad_subscribe(message: dict[str, Any]) -> dict[str, Any] | None:
     """The subscribe fields this stand-in checks; the others it grants as
     asked."""
     if not isinstance(message.get("cancelled", False), bool):
@@ -180,7 +179,7 @@ def _bad_subscribe(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _not_connected(message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _not_connected(message: dict[str, Any]) -> dict[str, Any] | None:
     connected = [d["id"] for d in DEVICES["devices"] if d["connected"]]
     if message["device"] not in connected:
         return error("unknown_device", f"no glove {message['device']!r} is connected")
@@ -191,14 +190,14 @@ class StandIn:
     """Listens on a free localhost port and answers as the spec says, unless
     told otherwise in *replies*."""
 
-    def __init__(self, hello: Dict[str, Any] = HELLO) -> None:
+    def __init__(self, hello: dict[str, Any] = HELLO) -> None:
         self.hello = hello
         # Every text message a client sent, parsed, in order.
-        self.received: List[Dict[str, Any]] = []
+        self.received: list[dict[str, Any]] = []
         # Request type -> what to send back instead of the spec's answer: a
         # list of text messages (dicts) and binary ones (bytes).
-        self.replies: Dict[str, List[Any]] = {}
-        self._connections: List[Any] = []
+        self.replies: dict[str, list[Any]] = {}
+        self._connections: list[Any] = []
         self._server = serve(self._serve, "127.0.0.1", 0, compression=None)
         self.port: int = self._server.socket.getsockname()[1]
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
@@ -215,7 +214,7 @@ class StandIn:
         except ConnectionClosed:
             pass
 
-    def _answers(self, message: Dict[str, Any]) -> List[Any]:
+    def _answers(self, message: dict[str, Any]) -> list[Any]:
         kind = message["type"]
         if kind in self.replies:
             return self.replies[kind]
@@ -257,14 +256,11 @@ class StandIn:
         if kind == "haptics":
             refused = _bad_device(message) or _bad_haptics(message) or _not_connected(message)
             return [refused or {"type": "haptics_sent", "device": message["device"]}]
-        if kind == "set_hall_range":
-            refused = _bad_device(message) or _bad_hall_range(message) \
-                or _not_connected(message)
-            return [refused or {"type": "hall_range", "device": message["device"],
-                                "hall_range": message["hall_range"], "note": HALL_RANGE_NOTE}]
+        if kind == "status":
+            return [STATUS]
         return [error("unknown_type", f"this server has no {kind!r} request")]
 
-    def of_type(self, kind: str) -> List[Dict[str, Any]]:
+    def of_type(self, kind: str) -> list[dict[str, Any]]:
         return [m for m in self.received if m["type"] == kind]
 
     def send(self, *messages: Any) -> None:

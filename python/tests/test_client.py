@@ -1,45 +1,59 @@
 """The client against a stand-in server that was written from the spec
-(tests/standin.py), so these also check pandora_core_rs's decoding against
+(tests/standin.py), so these also check the client's decoding against
 PROTOCOL.md."""
 import threading
 from typing import Any, cast
 
 import msgpack
 import pytest
-from standin import (ABSENT, CANCELLED, DEBUG, HALL_RANGE_NOTE, HELLO, RAW, RAW_POWER_KEYS,
-                     StandIn, calibration, debug, frame, raw, raw_cancelled, wait)
+from standin import (
+    ABSENT,
+    CANCELLED,
+    DEBUG,
+    HELLO,
+    RAW,
+    RAW_POWER_KEYS,
+    STATUS,
+    StandIn,
+    calibration,
+    debug,
+    frame,
+    raw,
+    raw_cancelled,
+    wait,
+)
 
-import pandora_sdk
-from pandora_sdk import Calibration, Device, Subscription
+import pandora_glove
+from pandora_glove import Calibration, Device, Subscription
 
 RIGHT, LEFT = "NRF_GLOVE_E5D1", "NRF_GLOVE_A48D"
 
 
 @pytest.fixture
 def gloves(app):
-    with pandora_sdk.connect(port=app.port, timeout=2.0) as client:
+    with pandora_glove.connect(port=app.port, timeout=2.0) as client:
         yield client
 
 
 def test_the_client_says_hello_with_its_name(app):
-    with pandora_sdk.connect(port=app.port, name="my-robot"):
+    with pandora_glove.connect(port=app.port, name="my-robot"):
         assert wait(lambda: app.received)
 
-    assert app.received[0] == {"type": "hello", "protocol": 1, "client": "my-robot"}
+    assert app.received[0] == {"type": "hello", "protocol": 2, "client": "my-robot"}
 
 
 def test_what_the_app_said_in_its_hello_is_kept(gloves):
-    assert gloves.server == pandora_sdk.Server(
-        name="01glove-app", version="0.2.26", protocol=1,
-        capabilities=("frames", "raw", "devices", "haptics", "hall_range", "calibration",
-                      "debug", "raw_cancelled", "tracker_offset"))
+    assert gloves.server == pandora_glove.Server(
+        name="01glove-app", version="0.4.2", protocol=2,
+        capabilities=("frames", "raw", "devices", "haptics", "calibration", "debug",
+                      "raw_cancelled", "tracker_offset", "status"))
 
 
 def test_an_app_on_another_protocol_version_is_refused_and_told():
-    newer = StandIn({**HELLO, "protocol": 2})
+    newer = StandIn({**HELLO, "protocol": 3})
     try:
-        with pytest.raises(pandora_sdk.ProtocolError) as refused:
-            pandora_sdk.connect(port=newer.port)
+        with pytest.raises(pandora_glove.ProtocolError) as refused:
+            pandora_glove.connect(port=newer.port)
 
         assert refused.value.code == "unsupported_protocol"
         assert wait(lambda: newer.of_type("error"))
@@ -49,13 +63,13 @@ def test_an_app_on_another_protocol_version_is_refused_and_told():
 
 
 def test_with_no_app_listening_the_error_says_how_to_switch_the_protocol_on(free_port):
-    with pytest.raises(pandora_sdk.ConnectionFailed, match="Protocol"):
-        pandora_sdk.connect(port=free_port, timeout=1.0)
+    with pytest.raises(pandora_glove.ConnectionFailed, match="Protocol"):
+        pandora_glove.connect(port=free_port, timeout=1.0)
 
 
 def test_with_no_app_listening_the_error_has_its_code_and_the_os_error_as_its_cause(free_port):
-    with pytest.raises(pandora_sdk.ConnectionFailed) as failed:
-        pandora_sdk.connect(port=free_port, timeout=1.0)
+    with pytest.raises(pandora_glove.ConnectionFailed) as failed:
+        pandora_glove.connect(port=free_port, timeout=1.0)
 
     assert failed.value.code == "app_not_running"
     assert failed.value.__cause__ is not None
@@ -72,8 +86,8 @@ class Silent(StandIn):
 def test_a_server_that_sends_no_hello_has_its_code():
     silent = Silent()
     try:
-        with pytest.raises(pandora_sdk.ConnectionFailed) as failed:
-            pandora_sdk.connect(port=silent.port, timeout=0.3)
+        with pytest.raises(pandora_glove.ConnectionFailed) as failed:
+            pandora_glove.connect(port=silent.port, timeout=0.3)
     finally:
         silent.close()
 
@@ -106,7 +120,7 @@ def test_a_request_the_app_refuses_raises_with_the_apps_reason(app, gloves):
     app.replies["subscribe"] = [
         {"type": "error", "code": "bad_rate", "message": "rate_hz is a number from 0 to 1000"}]
 
-    with pytest.raises(pandora_sdk.ServerError, match="rate_hz is a number") as refused:
+    with pytest.raises(pandora_glove.ServerError, match="rate_hz is a number") as refused:
         gloves.subscribe(rate_hz=50)
 
     assert refused.value.code == "bad_rate"
@@ -186,7 +200,7 @@ def test_latest_is_the_newest_frame_of_a_hand_or_of_a_device(app, gloves):
 
 
 def test_a_reader_that_falls_behind_loses_the_oldest_and_can_see_how_many(app):
-    with pandora_sdk.connect(port=app.port, buffer=3) as gloves:
+    with pandora_glove.connect(port=app.port, buffer=3) as gloves:
         app.send(*[frame(seq=n) for n in range(1, 6)])
         assert wait(lambda: getattr(gloves.latest("right"), "seq", 0) == 5)
 
@@ -212,7 +226,7 @@ def test_iterating_stops_with_an_error_when_the_app_goes_away(app, gloves):
 
     app.drop()
 
-    with pytest.raises(pandora_sdk.Disconnected):
+    with pytest.raises(pandora_glove.Disconnected):
         next(frames)
 
 
@@ -225,7 +239,7 @@ def test_closing_the_client_ends_iteration_without_an_error(gloves):
 def test_an_app_that_hangs_up_has_its_code(app, gloves):
     app.drop()
 
-    with pytest.raises(pandora_sdk.Disconnected) as lost:
+    with pytest.raises(pandora_glove.Disconnected) as lost:
         gloves.read(timeout=2.0)
 
     assert lost.value.code == "app_closed"
@@ -243,7 +257,7 @@ def test_a_client_whose_app_hung_up_has_ended_without_being_read(app, gloves):
 def test_reading_a_closed_client_has_its_code(gloves):
     gloves.close()
 
-    with pytest.raises(pandora_sdk.Disconnected) as lost:
+    with pytest.raises(pandora_glove.Disconnected) as lost:
         gloves.read(timeout=2.0)
 
     assert lost.value.code == "closed"
@@ -284,7 +298,7 @@ def test_play_rtp_sends_an_amplitude_and_a_duration_per_motor(app, gloves):
 
 
 def test_stop_sends_the_all_zero_frame_that_stops_every_motor_at_once(app, gloves):
-    gloves.stop(RIGHT)
+    gloves.stop_haptics(RIGHT)
 
     assert app.of_type("haptics") == [
         {"type": "haptics", "device": RIGHT, "amplitudes": [0] * 6, "durations_ms": [0] * 6}]
@@ -292,14 +306,14 @@ def test_stop_sends_the_all_zero_frame_that_stops_every_motor_at_once(app, glove
 
 def test_a_command_for_a_glove_that_is_not_connected_is_refused_with_the_protocols_code(
         gloves):
-    with pytest.raises(pandora_sdk.ServerError) as refused:
+    with pytest.raises(pandora_glove.ServerError) as refused:
         gloves.play_rom(LEFT, [1, 0, 0, 0, 0, 0])
 
     assert refused.value.code == "unknown_device"
 
 
 def test_haptics_the_spec_does_not_allow_are_refused_by_the_app(gloves):
-    with pytest.raises(pandora_sdk.ServerError) as refused:
+    with pytest.raises(pandora_glove.ServerError) as refused:
         gloves.play_rom(RIGHT, [200, 0, 0, 0, 0, 0])
 
     assert refused.value.code == "bad_haptics"
@@ -310,44 +324,10 @@ def test_a_command_the_app_could_not_send_raises_send_failed(app, gloves):
     app.replies["haptics"] = [
         {"type": "error", "code": "send_failed", "message": f"could not send to {RIGHT}"}]
 
-    with pytest.raises(pandora_sdk.ServerError) as refused:
-        gloves.stop(RIGHT)
+    with pytest.raises(pandora_glove.ServerError) as refused:
+        gloves.stop_haptics(RIGHT)
 
     assert refused.value.code == "send_failed"
-
-
-def test_set_hall_range_sends_the_range_and_returns_what_it_did_to_the_calibration(
-        app, gloves):
-    note = gloves.set_hall_range(RIGHT, 1)
-
-    assert app.of_type("set_hall_range") == [
-        {"type": "set_hall_range", "device": RIGHT, "hall_range": 1}]
-    assert note == HALL_RANGE_NOTE
-
-
-def test_a_hall_range_that_is_neither_5_nor_50_mt_is_refused(gloves):
-    with pytest.raises(pandora_sdk.ServerError) as refused:
-        gloves.set_hall_range(RIGHT, 2)
-
-    assert refused.value.code == "bad_hall_range"
-
-
-def test_set_hall_range_takes_resend_and_sends_the_same_request(app, gloves):
-    """The app never sends this range again: it sends its own setting."""
-    gloves.set_hall_range(RIGHT, 1, resend=False)
-
-    assert app.of_type("set_hall_range") == [
-        {"type": "set_hall_range", "device": RIGHT, "hall_range": 1}]
-
-
-def test_the_full_hall_config_through_the_app_is_refused_and_nothing_is_sent(app, gloves):
-    """Hall settings beyond the range are the app's, and the protocol has no
-    message for them."""
-    with pytest.raises(pandora_sdk.ServerError, match="the app's") as refused:
-        gloves.send_hall_config(RIGHT, reset=True)
-
-    assert refused.value.code == "not_supported"
-    assert [m["type"] for m in app.received] == ["hello"]
 
 
 def test_a_reply_for_another_glove_is_not_taken_for_this_ones(app, gloves):
@@ -374,7 +354,7 @@ def test_calibration_with_no_glove_named_is_every_glove_in_the_device_list(glove
 
 
 def test_calibration_of_a_glove_the_app_has_not_seen_is_refused(gloves):
-    with pytest.raises(pandora_sdk.ServerError) as refused:
+    with pytest.raises(pandora_glove.ServerError) as refused:
         gloves.calibration("NRF_GLOVE_NOPE")
 
     assert refused.value.code == "unknown_device"
@@ -386,7 +366,7 @@ SPEC_POSE = (-0.02, -0.035, 0.05, 0.99144, -0.13053, 0.0, 0.0)
 
 
 def test_tracker_offset_of_a_glove_is_the_one_the_app_has_for_it(app, gloves):
-    assert gloves.tracker_offset(RIGHT) == pandora_sdk.TrackerMount(
+    assert gloves.tracker_offset(RIGHT) == pandora_glove.TrackerMount(
         RIGHT, True, -2.0, -3.5, 5.0, 0.0, -15.0, 0.0, SPEC_POSE)
     assert app.of_type("tracker_offset") == [{"type": "tracker_offset", "device": RIGHT}]
 
@@ -396,7 +376,7 @@ def test_tracker_offset_with_no_glove_named_is_every_glove_in_the_device_list(gl
 
 
 def test_tracker_offset_of_a_glove_the_app_has_not_seen_is_refused(gloves):
-    with pytest.raises(pandora_sdk.ServerError) as refused:
+    with pytest.raises(pandora_glove.ServerError) as refused:
         gloves.tracker_offset("NRF_GLOVE_NOPE")
 
     assert refused.value.code == "unknown_device"
@@ -417,6 +397,34 @@ def test_bounds_asked_for_are_the_latest_too(gloves):
     gloves.calibration(RIGHT)
 
     assert gloves.latest_calibration(RIGHT) == Calibration(RIGHT, 0, False, SPEC_BOUNDS)
+
+
+# ── status ───────────────────────────────────────────────────────────────────
+
+def test_status_asks_the_app_for_its_link_and_each_gloves_health(app, gloves):
+    status = gloves.status()
+
+    assert app.of_type("status") == [{"type": "status"}]
+    assert status.link == pandora_glove.LinkStatus("receiver", "in_use", False)
+    assert status.gloves == (pandora_glove.GloveStatus(RIGHT, 82, False, -61),)
+
+
+def test_a_status_the_app_pushes_when_it_changes_is_kept_as_the_latest(app, gloves):
+    assert gloves.latest_status() is None
+    gloves.status()
+
+    app.send({**STATUS, "link": {"transport": None, "state": "unavailable", "updating": True}})
+    assert wait(lambda: gloves.latest_status().link.state == "unavailable")
+
+    assert gloves.latest_status().link == pandora_glove.LinkStatus(None, "unavailable", True)
+
+
+def test_a_status_with_a_state_this_version_does_not_know_is_ignored(app, gloves):
+    gloves.status()
+
+    app.send({**STATUS, "link": {"transport": "usb", "state": "in_use", "updating": False}},
+             {**STATUS, "gloves": []})
+    assert wait(lambda: gloves.latest_status().gloves == ())
 
 
 # ── the debug stream ─────────────────────────────────────────────────────────
@@ -465,7 +473,7 @@ def test_a_raw_subscription_leaves_the_cancelled_counts_out_unless_asked(app, gl
 
 
 def test_a_cancelled_that_is_not_true_or_false_is_refused_with_the_protocols_code(gloves):
-    with pytest.raises(pandora_sdk.ServerError) as refused:
+    with pytest.raises(pandora_glove.ServerError) as refused:
         gloves.subscribe("raw", cancelled=cast(Any, "yes"))
 
     assert refused.value.code == "bad_cancelled"
@@ -522,7 +530,7 @@ def test_a_callback_gets_each_raw_message_on_the_reader_thread(app, gloves):
 
     assert wait(lambda: len(called) == 2)
     assert [seq for seq, _ in called] == [1, 2]
-    assert {thread.name for _, thread in called} == {"pandora-sdk-reader"}
+    assert {thread.name for _, thread in called} == {"pandora-glove-reader"}
 
 
 def test_a_callback_that_raises_ends_the_connection_with_its_error(app, gloves):
@@ -532,7 +540,7 @@ def test_a_callback_that_raises_ends_the_connection_with_its_error(app, gloves):
     gloves.on("raw", _broken)
     app.send(raw(), frame())
 
-    with pytest.raises(pandora_sdk.Disconnected, match="callback for raw raised.*no such key"):
+    with pytest.raises(pandora_glove.Disconnected, match="callback for raw raised.*no such key"):
         gloves.read(timeout=2.0)
 
 
@@ -543,7 +551,7 @@ def test_a_callback_that_raised_has_its_code_and_its_error_as_the_cause(app, glo
     gloves.on("raw", _broken)
     app.send(raw())
 
-    with pytest.raises(pandora_sdk.Disconnected) as lost:
+    with pytest.raises(pandora_glove.Disconnected) as lost:
         gloves.read(timeout=2.0)
 
     assert lost.value.code == "callback_failed"

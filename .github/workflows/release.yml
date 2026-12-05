@@ -1,12 +1,12 @@
-# Publishes pandora-sdk to PyPI when a tag v<version> is pushed. The tag must equal
-# pyproject.toml's version. Trusted Publishing: no token; PyPI trusts this workflow
-# file in the GitHub environment "pypi", which only v* tags may deploy to.
+# Publishes pandora-glove (python/) to PyPI when a tag python-v<version> is pushed.
+# The tag must equal python/pyproject.toml's version. Trusted Publishing: no token;
+# PyPI trusts this workflow file in the GitHub environment "pypi".
 name: Release
 
 on:
   push:
     tags:
-      - "v*"
+      - "python-v*"
 
 permissions:
   contents: read
@@ -15,6 +15,9 @@ jobs:
   build:
     name: Build
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: python
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
@@ -26,7 +29,7 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
           echo "pyproject version: $version  tag: $GITHUB_REF_NAME"
-          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
+          [ "python-v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::Tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
 
       - name: Build the sdist and the wheel
         run: uv build
@@ -34,7 +37,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: dist
-          path: dist/
+          path: python/dist/
           if-no-files-found: error
 
   pypi:
@@ -43,7 +46,7 @@ jobs:
     runs-on: ubuntu-latest
     environment:
       name: pypi
-      url: https://pypi.org/project/pandora-sdk/${{ github.ref_name }}/
+      url: https://pypi.org/project/pandora-glove/
     permissions:
       id-token: write  # Trusted Publishing
     steps:
